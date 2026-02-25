@@ -93,6 +93,19 @@ class DoNothingTask(FiretaskBase):
 
 
 @explicit_serialize
+class SleepTask(FiretaskBase):
+    """A simple task that sleeps for a configurable duration. Used for timeout tests."""
+
+    _fw_name = "SleepTask"
+    optional_params = ["sleep_secs"]
+
+    def run_task(self, fw_spec):
+        sleep_secs = self.get("sleep_secs", 1)
+        time.sleep(sleep_secs)
+        return FWAction()
+
+
+@explicit_serialize
 class DetoursTask(FiretaskBase):
     optional_params = ["n_detours", "data_per_detour"]
 

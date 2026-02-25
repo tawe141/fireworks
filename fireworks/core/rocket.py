@@ -13,6 +13,8 @@ import multiprocessing
 import os
 import pdb
 import shutil
+import signal
+import time
 import traceback
 from threading import Event, Thread, current_thread
 from typing import TYPE_CHECKING
@@ -42,6 +44,30 @@ __copyright__ = "Copyright 2013, The Materials Project"
 __maintainer__ = "Anubhav Jain"
 __email__ = "ajain@lbl.gov"
 __date__ = "Feb 7, 2013"
+
+
+class JobTimeoutError(Exception):
+    """Raised when a Firework exceeds its ``_timeout`` spec limit."""
+
+    def __init__(self, timeout_secs: float, elapsed_secs: float) -> None:
+        self.timeout_secs = timeout_secs
+        self.elapsed_secs = elapsed_secs
+        super().__init__(f"Job timed out: elapsed {elapsed_secs:.1f}s exceeds limit of {timeout_secs}s")
+
+    def to_dict(self) -> dict:
+        return {
+            "error": "JobTimeoutError",
+            "timeout_secs": self.timeout_secs,
+            "elapsed_secs": round(self.elapsed_secs, 2),
+        }
+
+
+def _cancel_alarm(timeout_secs, prev_handler) -> None:
+    """Cancel a pending SIGALRM and restore the previous signal handler."""
+    if timeout_secs is not None and hasattr(signal, "SIGALRM"):
+        signal.alarm(0)
+        if prev_handler is not None:
+            signal.signal(signal.SIGALRM, prev_handler)
 
 
 def do_ping(launchpad: LaunchPad, launch_id: int) -> None:
@@ -158,6 +184,8 @@ class Rocket:
         final_state = None
         ping_stop = None
         btask_stops = []
+        timeout_secs = None
+        _prev_alarm_handler = None
 
         try:
             if "_launch_dir" in m_fw.spec and lp:
@@ -224,6 +252,12 @@ class Rocket:
             my_spec = dict(m_fw.spec)  # make a copy of spec, don't override original
             my_spec["_fw_env"] = self.fworker.env
 
+            # read and validate per-job timeout
+            if "_timeout" in my_spec:
+                timeout_secs = float(my_spec["_timeout"])
+                if timeout_secs <= 0:
+                    raise ValueError(f"_timeout must be positive, got {timeout_secs}")
+
             # set up heartbeat (pinging the server that we're still alive)
             ping_stop = start_ping_launch(lp, launch_id)
 
@@ -231,6 +265,18 @@ class Rocket:
             if "_background_tasks" in my_spec:
                 for bt in my_spec["_background_tasks"]:
                     btask_stops.append(start_background_task(bt, m_fw.spec))  # noqa: PERF401
+
+            # arm the timeout alarm (Unix only)
+            job_start_time = time.monotonic()
+            if timeout_secs is not None and hasattr(signal, "SIGALRM"):
+
+                def _alarm_handler(_signum, _frame):
+                    elapsed = time.monotonic() - job_start_time
+                    raise JobTimeoutError(timeout_secs, elapsed)
+
+                _prev_alarm_handler = signal.signal(signal.SIGALRM, _alarm_handler)
+                alarm_secs = max(1, int(timeout_secs + 0.999))
+                signal.alarm(alarm_secs)
 
             # execute the Firetasks!
             for t_counter, t in enumerate(m_fw.tasks[starting_task:], start=starting_task):
@@ -257,10 +303,17 @@ class Rocket:
                     t.fworker = self.fworker
 
                 try:
+                    # soft timeout check between tasks (cross-platform)
+                    if timeout_secs is not None:
+                        elapsed = time.monotonic() - job_start_time
+                        if elapsed >= timeout_secs:
+                            raise JobTimeoutError(timeout_secs, elapsed)
+
                     m_action = t.run_task(my_spec)
                 except BaseException as e:
                     traceback.print_exc()
                     tb = traceback.format_exc()
+                    _cancel_alarm(timeout_secs, _prev_alarm_handler)
                     stop_backgrounds(ping_stop, btask_stops)
                     do_ping(lp, launch_id)  # one last ping, esp if there is a monitor
                     # If the exception is serializable, save its details
@@ -335,6 +388,7 @@ class Rocket:
                 all_stored_data["multiprocess_name"] = multiprocessing.current_process().name
 
             # perform finishing operation
+            _cancel_alarm(timeout_secs, _prev_alarm_handler)
             stop_backgrounds(ping_stop, btask_stops)
             for b in btask_stops:
                 b.set()
@@ -379,6 +433,7 @@ class Rocket:
         except Exception:
             # problems while processing the results. high probability of malformed data.
             traceback.print_exc()
+            _cancel_alarm(timeout_secs, _prev_alarm_handler)
             stop_backgrounds(ping_stop, btask_stops)
             # restore initial state to prevent the raise of further exceptions
             if lp:

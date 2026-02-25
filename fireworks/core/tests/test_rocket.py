@@ -1,9 +1,11 @@
 import os
+import signal
+import time
 import unittest
 
 from fireworks import Firework, FWorker, LaunchPad
 from fireworks.core.rocket_launcher import launch_rocket
-from fireworks.core.tests.tasks import ExceptionTestTask, MalformedAdditionTask
+from fireworks.core.tests.tasks import ExceptionTestTask, MalformedAdditionTask, SleepTask
 
 TESTDB_NAME = "fireworks_unittest"
 MODULE_DIR = os.path.dirname(os.path.abspath(__file__))
@@ -52,3 +54,71 @@ class RocketTest(unittest.TestCase):
         fw = self.lp.get_fw_by_id(1)
 
         assert fw.state == "FIZZLED"
+
+    def test_timeout_fizzles_job(self) -> None:
+        """Job with _timeout=2 and a 10s sleep task should FIZZLE with timeout info."""
+        fw = Firework(SleepTask(sleep_secs=10), spec={"_timeout": 2})
+        self.lp.add_wf(fw)
+        launch_rocket(self.lp, self.fworker)
+
+        fw = self.lp.get_fw_by_id(1)
+        assert fw.state == "FIZZLED"
+        stored = fw.launches[0].action.stored_data
+        assert "_exception" in stored
+        details = stored["_exception"]["_details"]
+        assert details is not None
+        assert details["error"] == "JobTimeoutError"
+        assert details["timeout_secs"] == 2
+
+    def test_timeout_allows_fast_job(self) -> None:
+        """Job with _timeout=30 and a 0.1s sleep should COMPLETE normally."""
+        fw = Firework(SleepTask(sleep_secs=0.1), spec={"_timeout": 30})
+        self.lp.add_wf(fw)
+        launch_rocket(self.lp, self.fworker)
+
+        fw = self.lp.get_fw_by_id(1)
+        assert fw.state == "COMPLETED"
+
+    def test_no_timeout_by_default(self) -> None:
+        """Job without _timeout should COMPLETE (backward compatibility)."""
+        fw = Firework(SleepTask(sleep_secs=0.1))
+        self.lp.add_wf(fw)
+        launch_rocket(self.lp, self.fworker)
+
+        fw = self.lp.get_fw_by_id(1)
+        assert fw.state == "COMPLETED"
+
+    def test_timeout_between_tasks(self) -> None:
+        """5 tasks x 1.5s each with _timeout=3 should FIZZLE via soft between-tasks check."""
+        tasks = [SleepTask(sleep_secs=1.5) for _ in range(5)]
+        fw = Firework(tasks, spec={"_timeout": 3})
+        self.lp.add_wf(fw)
+        launch_rocket(self.lp, self.fworker)
+
+        fw = self.lp.get_fw_by_id(1)
+        assert fw.state == "FIZZLED"
+        details = fw.launches[0].action.stored_data["_exception"]["_details"]
+        assert details["error"] == "JobTimeoutError"
+
+    def test_invalid_timeout_fizzles(self) -> None:
+        """_timeout=-1 should cause the job to FIZZLE."""
+        fw = Firework(SleepTask(sleep_secs=0.1), spec={"_timeout": -1})
+        self.lp.add_wf(fw)
+        launch_rocket(self.lp, self.fworker)
+
+        fw = self.lp.get_fw_by_id(1)
+        assert fw.state == "FIZZLED"
+
+    @unittest.skipUnless(hasattr(signal, "SIGALRM"), "SIGALRM not available (non-Unix)")
+    def test_timeout_interrupts_blocked_task(self) -> None:
+        """A 60s sleep with _timeout=2 should complete in <10s wall time via SIGALRM."""
+        fw = Firework(SleepTask(sleep_secs=60), spec={"_timeout": 2})
+        self.lp.add_wf(fw)
+
+        t0 = time.monotonic()
+        launch_rocket(self.lp, self.fworker)
+        elapsed = time.monotonic() - t0
+
+        fw = self.lp.get_fw_by_id(1)
+        assert fw.state == "FIZZLED"
+        assert elapsed < 10, f"Job took {elapsed:.1f}s, expected <10s"

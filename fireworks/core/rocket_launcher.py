@@ -8,7 +8,7 @@ from datetime import datetime
 from typing import TYPE_CHECKING
 
 from fireworks.core.fworker import FWorker
-from fireworks.core.rocket import Rocket
+from fireworks.core.rocket import Rocket, SigtermInterrupt
 from fireworks.fw_config import FWORKER_LOC, RAPIDFIRE_SLEEP_SECS, STREAM_LOGLEVEL
 from fireworks.utilities.fw_utilities import create_datestamp_dir, get_fw_logger, log_multi, redirect_local
 
@@ -103,11 +103,18 @@ def rapidfire(
             os.chdir(curdir)
             launcher_dir = create_datestamp_dir(curdir, l_logger, prefix="launcher_")
             os.chdir(launcher_dir)
-            if local_redirect:
-                with redirect_local():
+            try:
+                if local_redirect:
+                    with redirect_local():
+                        rocket_ran = launch_rocket(
+                            launchpad, fworker, strm_lvl=strm_lvl, pdb_on_exception=pdb_on_exception
+                        )
+                else:
                     rocket_ran = launch_rocket(launchpad, fworker, strm_lvl=strm_lvl, pdb_on_exception=pdb_on_exception)
-            else:
-                rocket_ran = launch_rocket(launchpad, fworker, strm_lvl=strm_lvl, pdb_on_exception=pdb_on_exception)
+            except SigtermInterrupt:
+                l_logger.info("SIGTERM received, stopping rapidfire")
+                os.chdir(curdir)
+                return
 
             if rocket_ran:
                 num_launched += 1

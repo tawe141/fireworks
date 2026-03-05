@@ -5,7 +5,8 @@ import unittest
 
 from fireworks import Firework, FWorker, LaunchPad
 from fireworks.core.rocket_launcher import launch_rocket
-from fireworks.core.tests.tasks import ExceptionTestTask, MalformedAdditionTask, SleepTask
+from fireworks.core.rocket import SigtermInterrupt
+from fireworks.core.tests.tasks import ExceptionTestTask, MalformedAdditionTask, SigtermSelfTask, SleepTask
 
 TESTDB_NAME = "fireworks_unittest"
 MODULE_DIR = os.path.dirname(os.path.abspath(__file__))
@@ -122,3 +123,15 @@ class RocketTest(unittest.TestCase):
         fw = self.lp.get_fw_by_id(1)
         assert fw.state == "FIZZLED"
         assert elapsed < 10, f"Job took {elapsed:.1f}s, expected <10s"
+
+    @unittest.skipUnless(hasattr(signal, "SIGTERM"), "SIGTERM not available")
+    def test_sigterm_reruns_fw(self) -> None:
+        """SIGTERM during task execution should set FW back to READY via rerun_fw."""
+        fw = Firework(SigtermSelfTask())
+        self.lp.add_wf(fw)
+
+        with self.assertRaises(SigtermInterrupt):
+            launch_rocket(self.lp, self.fworker)
+
+        fw = self.lp.get_fw_by_id(1)
+        assert fw.state == "READY"

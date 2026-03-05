@@ -147,6 +147,7 @@ def rlaunch(argv: Sequence[str] | None = None) -> int:
     args = parser.parse_args(argv)
 
     signal.signal(signal.SIGINT, handle_interrupt)  # graceful exit on ^C
+    signal.signal(signal.SIGTERM, handle_interrupt)  # graceful exit on SIGTERM
 
     cfg_files_to_check = [
         ("launchpad", "-l", False, LAUNCHPAD_LOC),

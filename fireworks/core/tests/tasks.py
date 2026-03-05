@@ -1,3 +1,5 @@
+import os
+import signal
 import time
 from typing import NoReturn
 from unittest import SkipTest
@@ -102,6 +104,18 @@ class SleepTask(FiretaskBase):
     def run_task(self, fw_spec):
         sleep_secs = self.get("sleep_secs", 1)
         time.sleep(sleep_secs)
+        return FWAction()
+
+
+@explicit_serialize
+class SigtermSelfTask(FiretaskBase):
+    """A task that sends SIGTERM to its own process. Used for SIGTERM-handling tests."""
+
+    _fw_name = "SigtermSelfTask"
+
+    def run_task(self, fw_spec):
+        os.kill(os.getpid(), signal.SIGTERM)
+        time.sleep(10)  # signal is delivered before this executes
         return FWAction()
 
 

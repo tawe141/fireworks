@@ -62,6 +62,10 @@ class JobTimeoutError(Exception):
         }
 
 
+class SigtermInterrupt(BaseException):
+    """Raised when SIGTERM is received during rocket execution."""
+
+
 def _cancel_alarm(timeout_secs, prev_handler) -> None:
     """Cancel a pending SIGALRM and restore the previous signal handler."""
     if timeout_secs is not None and hasattr(signal, "SIGALRM"):
@@ -180,6 +184,16 @@ class Rocket:
             msg = f"No FireWorks are ready to run and match query! {self.fworker.query}"
             l_logger.log(logging.INFO, msg)
             return False
+
+        # Install SIGTERM handler to enable clean rerun on termination
+        _prev_sigterm_handler = None
+        if hasattr(signal, "SIGTERM"):
+
+            def _sigterm_handler(_signum, _frame):
+                signal.signal(signal.SIGTERM, signal.SIG_DFL)  # one-shot: reset to default
+                raise SigtermInterrupt
+
+            _prev_sigterm_handler = signal.signal(signal.SIGTERM, _sigterm_handler)
 
         final_state = None
         ping_stop = None
@@ -311,6 +325,8 @@ class Rocket:
 
                     m_action = t.run_task(my_spec)
                 except BaseException as e:
+                    if isinstance(e, SigtermInterrupt):
+                        raise
                     traceback.print_exc()
                     tb = traceback.format_exc()
                     _cancel_alarm(timeout_secs, _prev_alarm_handler)
@@ -421,6 +437,14 @@ class Rocket:
 
             return True
 
+        except SigtermInterrupt:
+            _cancel_alarm(timeout_secs, _prev_alarm_handler)
+            stop_backgrounds(ping_stop, btask_stops)
+            if lp:
+                l_logger.warning(f"SIGTERM received, rerunning fw_id: {m_fw.fw_id}")
+                lp.rerun_fw(m_fw.fw_id)
+            raise
+
         except LockedWorkflowError as e:
             l_logger.log(logging.DEBUG, traceback.format_exc())
             l_logger.log(
@@ -477,6 +501,10 @@ class Rocket:
                         f_out.write(json.dumps(d, ensure_ascii=False))
 
             return True
+
+        finally:
+            if _prev_sigterm_handler is not None and hasattr(signal, "SIGTERM"):
+                signal.signal(signal.SIGTERM, _prev_sigterm_handler)
 
     @staticmethod
     def update_checkpoint(launchpad: LaunchPad, launch_dir: str, launch_id: int, checkpoint: dict[str, any]) -> None:
